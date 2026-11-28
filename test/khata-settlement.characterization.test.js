@@ -20,9 +20,15 @@ function fixture() {
   };
 }
 
-function submitSettlement(t, db, body, id = '7') {
-  const read = t.mock.method(store, 'read', () => db);
-  const write = t.mock.method(store, 'write', () => {});
+async function submitSettlement(t, db, body, id = '7') {
+  const read = t.mock.fn(() => db);
+  const write = t.mock.fn();
+  t.mock.method(store, 'transact', async mutate => {
+    const snapshot = read();
+    const result = await mutate(snapshot);
+    if (result.commit) write(snapshot);
+    return result;
+  });
   const response = {
     status(code) {
       this.statusCode = code;
@@ -33,14 +39,14 @@ function submitSettlement(t, db, body, id = '7') {
     }
   };
 
-  settleCustomer({ params: { id }, body }, response);
+  await settleCustomer({ params: { id }, body }, response, error => { throw error; });
   assert.equal(read.mock.callCount(), 1);
   return { status: response.statusCode, payload: response.payload, writes: write.mock.calls };
 }
 
-test('numeric settlement updates the balance, prepends a record, increments the counter and audits', t => {
+test('numeric settlement updates the balance, prepends a record, increments the counter and audits', async t => {
   const db = fixture();
-  const { status, payload, writes } = submitSettlement(t, db, {
+  const { status, payload, writes } = await submitSettlement(t, db, {
     amount: 500, mode: 'cash', note: 'Counter payment'
   });
 
@@ -72,9 +78,9 @@ test('numeric settlement updates the balance, prepends a record, increments the 
   assert.strictEqual(writes[0].arguments[0], db);
 });
 
-test('browser string payment updates the total and balance numerically', t => {
+test('browser string payment updates the total and balance numerically', async t => {
   const db = fixture();
-  const { status, payload, writes } = submitSettlement(t, db, { amount: '500' });
+  const { status, payload, writes } = await submitSettlement(t, db, { amount: '500' });
 
   assert.equal(status, 201);
   assert.equal(payload.ok, true);
@@ -88,17 +94,17 @@ test('browser string payment updates the total and balance numerically', t => {
   assert.equal(writes.length, 1);
 });
 
-test('settlement rejects an unknown customer without mutating, auditing or writing', t => {
+test('settlement rejects an unknown customer without mutating, auditing or writing', async t => {
   const db = fixture();
-  const result = submitSettlement(t, db, { amount: 500 }, '999');
+  const result = await submitSettlement(t, db, { amount: 500 }, '999');
   assert.deepEqual(result, { status: 400, payload: { error: 'Customer not found' }, writes: [] });
   assert.deepEqual(db, fixture());
 });
 
 for (const amount of [undefined, '', 0, '0', -1, '-1']) {
-  test(`settlement rejects amount ${JSON.stringify(amount)} without side effects`, t => {
+  test(`settlement rejects amount ${JSON.stringify(amount)} without side effects`, async t => {
     const db = fixture();
-    const result = submitSettlement(t, db, { amount });
+    const result = await submitSettlement(t, db, { amount });
     assert.deepEqual(result, {
       status: 400,
       payload: { error: 'Settlement amount must be greater than zero' },

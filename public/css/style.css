@@ -529,6 +529,11 @@ body {
   cursor: pointer;
 }
 
+.promo-chip:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
 .promo-chip:hover {
   background: #dbeafe;
   border-color: #2563eb;
@@ -796,4 +801,9 @@ body {
   .khata-layout {
     grid-template-columns: 1fr;
   }
+}
+
+.read-notice {
+  margin: 8px 0;
+  color: #991b1b;
 }

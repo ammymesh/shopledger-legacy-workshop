@@ -41,12 +41,14 @@ function fixture(t, orders = [], riceStock = 10) {
   };
   let persisted = JSON.stringify(initial);
   let loaded;
-  t.mock.method(store, 'read', () => {
-    loaded = JSON.parse(persisted);
-    return loaded;
-  });
-  const write = t.mock.method(store, 'write', db => {
+  const write = t.mock.fn(db => {
     persisted = JSON.stringify(db);
+  });
+  t.mock.method(store, 'transact', async mutate => {
+    loaded = JSON.parse(persisted);
+    const result = await mutate(loaded);
+    if (result.commit) write(loaded);
+    return result;
   });
   return {
     initial,
@@ -83,24 +85,24 @@ test('checkout below sellable stock saves the resolved ID and preserves reservat
   assert.equal(db.read().auditLog[0].action, 'ORDER_CREATED');
 });
 
-test('checkout normalizes invalid and negative quantities to one', async t => {
+test('checkout rejects invalid and negative quantities without saving', async t => {
   const db = fixture(t);
-  const items = [undefined, 'invalid', -2, 'Infinity', 0].map(qty => ({ id: 1, qty }));
-  const result = await post('/orders', { items });
-  assert.equal(result.status, 201);
-  assert.deepEqual(result.body.items.map(item => item.qty), [1, 1, 1, 1, 1]);
-  assert.equal(db.read().products[0].stock, 5);
-  assert.equal(db.read().products[0].reserved, 3);
+  const snapshot = db.snapshot();
+  for (const qty of [undefined, 'invalid', -2, 'Infinity', 0]) {
+    const result = await post('/orders', { items: [{ id: 1, qty }] });
+    assert.equal(result.status, 400);
+    assert.equal(db.snapshot(), snapshot);
+    assert.equal(db.writes(), 0);
+  }
 });
 
-test('checkout saves a fractional request of 2.9 as two units', async t => {
+test('checkout rejects a fractional request instead of truncating it', async t => {
   const db = fixture(t);
+  const snapshot = db.snapshot();
   const result = await post('/orders', { items: [{ id: 1, qty: 2.9 }] });
-  assert.equal(result.status, 201);
-  const saved = db.read();
-  assert.equal(saved.orders[0].items[0].qty, 2);
-  assert.equal(saved.products[0].stock, db.initial.products[0].stock - 2);
-  assert.equal(saved.products[0].reserved, 3);
+  assert.equal(result.status, 400);
+  assert.equal(db.snapshot(), snapshot);
+  assert.equal(db.writes(), 0);
 });
 
 test('failed checkout leaves the persisted snapshot unchanged', async t => {
@@ -108,7 +110,7 @@ test('failed checkout leaves the persisted snapshot unchanged', async t => {
   const snapshot = db.snapshot();
   for (const [body, status, error] of [
     [{ items: [{ id: 1, qty: 8 }] }, 409, /7 sellable available/],
-    [{ items: [{ id: 1, qty: '9'.repeat(400) }] }, 409],
+    [{ items: [{ id: 1, qty: '9'.repeat(400) }] }, 400],
     [{ items: [{ id: 1, qty: 2 }], coupon: 'INVALID' }, 400],
     [{ items: [{ id: 1, qty: 2 }], paymentMode: 'khata', customerId: 999 }, 409],
     [{ items: [{ id: 999, qty: 2 }] }, 400, /Unknown product/]

@@ -5,8 +5,20 @@ const { test } = require('node:test');
 const app = require('../server');
 const invoice = require('../lib/invoice');
 const pricing = require('../lib/pricing');
+const coupons = require('../lib/coupons');
 const reports = require('../lib/reports');
 const store = require('../lib/store');
+
+function recordedSale(order) {
+  const inputs = order.items.map((item, index) => ({ ...item, id: index + 1 }));
+  const calculated = pricing.computeTotals(inputs, order.coupon);
+  return {
+    ...calculated,
+    ...order,
+    items: inputs.map((item, index) => ({ ...item, gstRate: calculated.lines[index].gstRate })),
+    billing: { version: 1, coupon: coupons.getCoupon(order.coupon), lines: calculated.lines }
+  };
+}
 
 test('invoice uses the recorded bill and the checkout GST breakdown for a discounted mixed-rate order', () => {
   const order = {
@@ -22,7 +34,7 @@ test('invoice uses the recorded bill and the checkout GST breakdown for a discou
       { name: 'Tea', hsn: '0902', price: 300, qty: 1 }
     ]
   };
-  const { rows, ...figures } = invoice.computeInvoiceFigures(order);
+  const { rows, ...figures } = invoice.computeInvoiceFigures(recordedSale(order));
   assert.deepEqual(figures, { subtotal: 600, discount: 60, tax: 74.7, cgst: 37.35, sgst: 37.35, total: 614.7 });
   assert.deepEqual(rows.map(({ gstPercent, lineTax }) => [gstPercent, lineTax]), [[5, 4.5], [12, 21.6], [18, 48.6]]);
 });
@@ -39,7 +51,12 @@ test('checkout, printable invoice, and reconciliation agree on discounted HSN GS
     nextOrderId: 1001
   };
   t.mock.method(store, 'read', () => db);
-  const write = t.mock.method(store, 'write', () => {});
+  const write = t.mock.fn();
+  t.mock.method(store, 'transact', async mutate => {
+    const result = await mutate(db);
+    if (result.commit) write();
+    return result;
+  });
 
   const server = app.listen(0, '127.0.0.1');
   t.after(() => {
@@ -87,7 +104,7 @@ test('checkout, printable invoice, and reconciliation agree on discounted HSN GS
   assert.equal(order.coupon, 'SAVE10');
   assert.deepEqual([order.subtotal, order.discount, order.tax, order.total], [600, 60, 74.7, 614.7]);
   assert.deepEqual(order.items.map(({ hsn, gstRate }) => [hsn, gstRate]),
-    [['1006', undefined], ['0405', undefined], ['0902', undefined]]);
+    [['1006', 0.05], ['0405', 0.12], ['0902', 0.18]]);
 
   const { rows, ...figures } = invoice.computeInvoiceFigures(order);
   assert.deepEqual(figures, { subtotal: 600, discount: 60, tax: 74.7, cgst: 37.35, sgst: 37.35, total: 614.7 });
@@ -117,7 +134,7 @@ test('checkout, printable invoice, and reconciliation agree on discounted HSN GS
 test('invoice and billing agree for one default-rate item without a coupon', () => {
   const items = [{ name: 'Tea', price: 100, qty: 1 }];
   const billed = pricing.computeTotals(items, '');
-  const order = { id: 1, items, ...billed };
+  const order = recordedSale({ id: 1, items, ...billed });
   const { subtotal, discount, tax, cgst, sgst, total } = invoice.computeInvoiceFigures(order);
   assert.deepEqual([subtotal, discount, tax, cgst, sgst, total], [100, 0, 18, 9, 9, 118]);
   assert.deepEqual([billed.tax, billed.total], [18, 118]);
@@ -127,7 +144,7 @@ test('invoice and billing agree for one default-rate item without a coupon', () 
 test('invoice honors the SAVE10 cap', () => {
   const items = [{ name: 'Tea', price: 2000, qty: 1 }];
   const billed = pricing.computeTotals(items, 'SAVE10');
-  const printed = invoice.computeInvoiceFigures({ items, coupon: 'SAVE10', ...billed });
+  const printed = invoice.computeInvoiceFigures(recordedSale({ items, coupon: 'SAVE10', ...billed }));
   assert.deepEqual([billed.discount, billed.tax, billed.total], [150, 333, 2183]);
   assert.deepEqual([printed.discount, printed.tax, printed.total], [150, 333, 2183]);
   assert.equal(printed.rows[0].lineTax, 333);
@@ -136,24 +153,24 @@ test('invoice honors the SAVE10 cap', () => {
 test('valid flat coupons reduce taxable value on the invoice', () => {
   const items = [{ name: 'Tea', price: 300, qty: 1 }];
   const billed = pricing.computeTotals(items, 'FLAT50');
-  const printed = invoice.computeInvoiceFigures({ items, coupon: 'FLAT50', ...billed });
+  const printed = invoice.computeInvoiceFigures(recordedSale({ items, coupon: 'FLAT50', ...billed }));
   assert.deepEqual([billed.discount, billed.tax, billed.total], [50, 45, 295]);
   assert.deepEqual([printed.discount, printed.tax, printed.total], [50, 45, 295]);
   assert.equal(printed.rows[0].lineTax, 45);
 });
 
-test('invoice fallback applies the checkout minimum for a flat coupon', () => {
+test('checkout respects flat coupon minimum while missing historical headers remain unavailable', () => {
   const items = [{ name: 'Tea', price: 40, qty: 1 }];
   const billed = pricing.computeTotals(items, 'FLAT50');
   const printed = invoice.computeInvoiceFigures({ items, coupon: 'FLAT50' });
   assert.deepEqual([billed.discount, billed.tax, billed.total], [0, 7.2, 47.2]);
-  assert.deepEqual([printed.discount, printed.tax, printed.total], [0, 7.2, 47.2]);
+  assert.deepEqual([printed.discount, printed.tax, printed.total], [null, null, null]);
 });
 
 test('invoice uses the checkout interpretation of numeric GST overrides, including zero', () => {
   const items = [0, 0.05, 5].map((gstRate) => ({ name: 'Item', price: 100, qty: 1, gstRate }));
   const billed = pricing.computeTotals(items, '');
-  const printed = invoice.computeInvoiceFigures({ items, ...billed });
+  const printed = invoice.computeInvoiceFigures(recordedSale({ items, ...billed }));
   assert.deepEqual(billed.lines.map(({ gstPercent, tax }) => [gstPercent, tax]), [[0, 0], [5, 5], [5, 5]]);
   assert.deepEqual(printed.rows.map(({ gstPercent, lineTax }) => [gstPercent, lineTax]), [[0, 0], [5, 5], [5, 5]]);
   assert.deepEqual([billed.tax, billed.total], [10, 310]);
@@ -163,7 +180,7 @@ test('invoice uses the checkout interpretation of numeric GST overrides, includi
 test('invoice uses checkout line rounding and GST split', () => {
   const items = [{ name: 'A', price: 0.03, qty: 1 }, { name: 'B', price: 0.03, qty: 1 }];
   const billed = pricing.computeTotals(items, '');
-  const order = { id: 1, items, ...billed };
+  const order = recordedSale({ id: 1, items, ...billed });
   const printed = invoice.computeInvoiceFigures(order);
   assert.deepEqual(billed.lines.map((line) => line.tax), [0.01, 0.01]);
   assert.deepEqual(printed.rows.map((row) => row.lineTax), [0.01, 0.01]);
