@@ -24,10 +24,13 @@ function fixture(total = 100) {
   };
 }
 
-function submitCancellation(t, db) {
+async function submitCancellation(t, db) {
   const persisted = [];
-  t.mock.method(store, 'read', () => db);
-  t.mock.method(store, 'write', snapshot => persisted.push(structuredClone(snapshot)));
+  t.mock.method(store, 'transact', async mutate => {
+    const result = await mutate(db);
+    if (result.commit) persisted.push(structuredClone(db));
+    return result;
+  });
   const response = {
     statusCode: 200,
     status(code) {
@@ -38,7 +41,7 @@ function submitCancellation(t, db) {
       this.payload = payload;
     }
   };
-  cancelOrder({ params: { id: '1001' }, body: { reason: 'Synthetic cancellation' } }, response);
+  await cancelOrder({ params: { id: '1001' }, body: { reason: 'Synthetic cancellation' } }, response, error => { throw error; });
   return { status: response.statusCode, payload: response.payload, persisted };
 }
 
@@ -50,10 +53,10 @@ test('cancellation rejects invalid Khata reversal without changing any loaded st
   assert.deepEqual(db, before);
 });
 
-test('the cancellation route rejects invalid Khata reversal without auditing or persisting', t => {
+test('the cancellation route rejects invalid Khata reversal without auditing or persisting', async t => {
   const db = fixture('bad');
   const before = structuredClone(db);
-  const { status, payload, persisted } = submitCancellation(t, db);
+  const { status, payload, persisted } = await submitCancellation(t, db);
 
   assert.equal(status, 400);
   assert.equal(typeof payload.error, 'string');
@@ -61,22 +64,22 @@ test('the cancellation route rejects invalid Khata reversal without auditing or 
   assert.deepEqual(persisted, []);
 });
 
-test('cancellation leaves the loaded snapshot intact if inventory release cannot finish', t => {
+test('cancellation leaves the loaded snapshot intact if inventory release cannot finish', async t => {
   const db = fixture();
   db.orders[0].items.push(null);
   const before = structuredClone(db);
-  const { status, persisted } = submitCancellation(t, db);
+  const { status, persisted } = await submitCancellation(t, db);
 
   assert.equal(status, 400);
   assert.deepEqual(db, before);
   assert.deepEqual(persisted, []);
 });
 
-test('cancellation rejects a malformed historical quantity without changing or writing state', t => {
+test('cancellation rejects a malformed historical quantity without changing or writing state', async t => {
   const db = fixture();
   db.orders[0].items.push({ id: 5, qty: 'invalid quantity' });
   const before = structuredClone(db);
-  const { status, payload, persisted } = submitCancellation(t, db);
+  const { status, payload, persisted } = await submitCancellation(t, db);
 
   assert.equal(status, 400);
   assert.match(payload.error, /Invalid saved quantity/);
@@ -84,9 +87,9 @@ test('cancellation rejects a malformed historical quantity without changing or w
   assert.deepEqual(persisted, []);
 });
 
-test('valid Khata cancellation restores physical stock, preserves reservations and reverses the debit', t => {
+test('valid Khata cancellation restores physical stock, preserves reservations and reverses the debit', async t => {
   const db = fixture('100');
-  const { status, payload, persisted } = submitCancellation(t, db);
+  const { status, payload, persisted } = await submitCancellation(t, db);
 
   assert.equal(status, 200);
   assert.equal(payload.status, 'cancelled');

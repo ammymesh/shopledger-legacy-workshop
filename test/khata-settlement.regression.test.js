@@ -27,11 +27,14 @@ function issueFixture(customerOverrides) {
   };
 }
 
-function submit(t, db, body) {
+async function submit(t, db, body) {
   // Capture persisted values at the moment of write, independently of in-memory mutations.
   const persisted = [];
-  t.mock.method(store, 'read', () => db);
-  t.mock.method(store, 'write', value => persisted.push(structuredClone(value)));
+  t.mock.method(store, 'transact', async mutate => {
+    const result = await mutate(db);
+    if (result.commit) persisted.push(structuredClone(db));
+    return result;
+  });
   const response = {
     status(code) {
       this.statusCode = code;
@@ -41,7 +44,7 @@ function submit(t, db, body) {
       this.payload = payload;
     }
   };
-  settleCustomer({ params: { id: '77' }, body }, response);
+  await settleCustomer({ params: { id: '77' }, body }, response, error => { throw error; });
   return { status: response.statusCode, payload: response.payload, persisted };
 }
 
@@ -53,9 +56,9 @@ function paymentValues(db) {
   };
 }
 
-test('Issue #3: processing browser input "500" persists numeric totals, balance and settlement', t => {
+test('Issue #3: processing browser input "500" persists numeric totals, balance and settlement', async t => {
   const db = issueFixture();
-  const { status, payload, persisted } = submit(t, db, { amount: '500' });
+  const { status, payload, persisted } = await submit(t, db, { amount: '500' });
   const expected = { totalSettled: 1700, balance: 732.01, amount: 500 };
   assert.equal(status, 201);
   assert.equal(persisted.length, 1);
@@ -70,27 +73,27 @@ for (const { label, amount, numericAmount, totalSettled, balance } of [
   { label: 'numeric decimal', amount: 500.25, numericAmount: 500.25, totalSettled: 1700.25, balance: 731.76 },
   { label: 'decimal string', amount: '500.25', numericAmount: 500.25, totalSettled: 1700.25, balance: 731.76 }
 ]) {
-  test(`Payment compatibility: accepts a valid ${label} payment`, t => {
+  test(`Payment compatibility: accepts a valid ${label} payment`, async t => {
     const db = issueFixture();
-    const { status, persisted } = submit(t, db, { amount });
+    const { status, persisted } = await submit(t, db, { amount });
     assert.equal(status, 201);
     assert.equal(persisted.length, 1);
     assert.deepEqual(paymentValues(persisted[0]), { totalSettled, balance, amount: numericAmount });
   });
 }
 
-test('Payment compatibility: accepts valid numeric strings in stored ledger totals', t => {
+test('Payment compatibility: accepts valid numeric strings in stored ledger totals', async t => {
   const db = issueFixture({ openingBalance: '450', totalBilled: '1982.01', totalSettled: '1200' });
-  const { status, persisted } = submit(t, db, { amount: 500 });
+  const { status, persisted } = await submit(t, db, { amount: 500 });
   assert.equal(status, 201);
   assert.equal(persisted.length, 1);
   assert.deepEqual(paymentValues(persisted[0]), { totalSettled: 1700, balance: 732.01, amount: 500 });
   assert.equal(ledger.listCustomers(persisted[0])[0].balance, 732.01);
 });
 
-function assertRejected(t, db, body) {
+async function assertRejected(t, db, body) {
   const before = structuredClone(db);
-  const { status, payload, persisted } = submit(t, db, body);
+  const { status, payload, persisted } = await submit(t, db, body);
   assert.deepEqual({
     status,
     hasError: typeof payload.error === 'string' && payload.error.length > 0,
@@ -127,26 +130,26 @@ for (const [label, body] of [
   ['negative number', { amount: -500 }],
   ['negative string', { amount: '-500' }]
 ]) {
-  test(`Payment validation: rejects ${label} without side effects`, t => {
-    assertRejected(t, issueFixture(), body);
+  test(`Payment validation: rejects ${label} without side effects`, async t => {
+    await assertRejected(t, issueFixture(), body);
   });
 }
 
-test('Payment validation: rejects a finite payment when the resulting settled total overflows', t => {
+test('Payment validation: rejects a finite payment when the resulting settled total overflows', async t => {
   const db = issueFixture({ totalBilled: Number.MAX_VALUE, totalSettled: Number.MAX_VALUE, balance: 450 });
-  assertRejected(t, db, { amount: Number.MAX_VALUE });
+  await assertRejected(t, db, { amount: Number.MAX_VALUE });
 });
 
-test('Payment validation: rejects a payment when the resulting balance is non-finite', t => {
+test('Payment validation: rejects a payment when the resulting balance is non-finite', async t => {
   const db = issueFixture({ totalBilled: 'invalid', balance: null });
-  assertRejected(t, db, { amount: 500 });
+  await assertRejected(t, db, { amount: 500 });
 });
 
-test('Compatibility: settlement updates available credit and the existing credit-limit check still applies', t => {
+test('Compatibility: settlement updates available credit and the existing credit-limit check still applies', async t => {
   const db = issueFixture({ creditLimit: 1000 });
   assert.equal(ledger.chargeOrderToKhata(db, 77, 267.99).ok, false);
 
-  assert.equal(submit(t, db, { amount: '500' }).status, 201);
+  assert.equal((await submit(t, db, { amount: '500' })).status, 201);
   assert.equal(ledger.chargeOrderToKhata(db, 77, 267.99).ok, true);
   assert.equal(db.customers[0].balance, 1000);
   assert.equal(ledger.listCustomers(db)[0].balance, 1000);
@@ -158,9 +161,9 @@ test('Compatibility: settlement updates available credit and the existing credit
   assert.deepEqual(db, atLimit);
 });
 
-test('Review regression: string-backed totals support checkout at the credit limit after settlement', t => {
+test('Review regression: string-backed totals support checkout at the credit limit after settlement', async t => {
   const db = issueFixture({ openingBalance: '450', totalBilled: '1982.01', totalSettled: '1200', creditLimit: 1000 });
-  assert.equal(submit(t, db, { amount: '500' }).status, 201);
+  assert.equal((await submit(t, db, { amount: '500' })).status, 201);
   assert.equal(ledger.listCustomers(db)[0].balance, 732.01);
 
   const accepted = ledger.chargeOrderToKhata(db, 77, 267.99);
@@ -198,9 +201,9 @@ test('Review regression: an invalid reversal leaves financial state unchanged', 
   assert.deepEqual(db, before);
 });
 
-test('Compatibility: overpayment still records the full amount and leaves a negative balance', t => {
+test('Compatibility: overpayment still records the full amount and leaves a negative balance', async t => {
   const db = issueFixture();
-  const { status, persisted } = submit(t, db, { amount: '2000' });
+  const { status, persisted } = await submit(t, db, { amount: '2000' });
   assert.equal(status, 201);
   assert.equal(persisted.length, 1);
   assert.deepEqual(paymentValues(persisted[0]), { totalSettled: 3200, balance: -767.99, amount: 2000 });

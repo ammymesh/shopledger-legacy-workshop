@@ -70,6 +70,12 @@
     </nav>
 
     <!-- TAB 1: NEW ORDER (POS) -->
+    <div class="read-notice" id="read-products" hidden><span id="read-products-text" role="status"></span> <button type="button" class="btn btn-ghost btn-sm" id="retry-products" aria-label="Retry products">Retry</button></div>
+    <div class="read-notice" id="read-customers" hidden><span id="read-customers-text" role="status"></span> <button type="button" class="btn btn-ghost btn-sm" id="retry-customers" aria-label="Retry customers">Retry</button></div>
+    <div class="read-notice" id="read-orders" hidden><span id="read-orders-text" role="status"></span> <button type="button" class="btn btn-ghost btn-sm" id="retry-orders" aria-label="Retry orders">Retry</button></div>
+    <div class="read-notice" id="read-dashboard" hidden><span id="read-dashboard-text" role="status"></span> <button type="button" class="btn btn-ghost btn-sm" id="retry-dashboard" aria-label="Retry dashboard">Retry</button></div>
+    <div class="read-notice" id="read-audit" hidden><span id="read-audit-text" role="status"></span> <button type="button" class="btn btn-ghost btn-sm" id="retry-audit" aria-label="Retry audit">Retry</button></div>
+
     <section id="view-new" class="tab-view">
       <div class="pos-layout">
         <!-- Left: Product Catalog -->
@@ -155,12 +161,13 @@
                 <input id="coupon" type="text" placeholder="e.g. SAVE10, FLAT50">
               </div>
               <div class="promo-chips" id="promo-chips">
-                <span class="promo-chip" data-code="SAVE10" title="10% off above ₹500 (max ₹150)">SAVE10</span>
-                <span class="promo-chip" data-code="FLAT50" title="Flat ₹50 off above ₹300">FLAT50</span>
-                <span class="promo-chip" data-code="WELCOME" title="5% off welcome promo">WELCOME</span>
-                <span class="promo-chip" data-code="WHOLESALE15" title="15% off above ₹2000 (max ₹400)">WHOLESALE15</span>
+                <button type="button" class="promo-chip" data-code="SAVE10" title="10% off above ₹500 (max ₹150)">SAVE10</button>
+                <button type="button" class="promo-chip" data-code="FLAT50" title="Flat ₹50 off above ₹300">FLAT50</button>
+                <button type="button" class="promo-chip" data-code="WELCOME" title="5% off welcome promo">WELCOME</button>
+                <button type="button" class="promo-chip" data-code="WHOLESALE15" title="15% off above ₹2000 (max ₹400)">WHOLESALE15</button>
               </div>
-              <div id="coupon-feedback" class="field-hint"></div>
+              <div id="coupon-feedback" class="field-hint" role="status"></div>
+              <button type="button" class="btn btn-ghost btn-sm" id="retry-preview" hidden>Retry preview</button>
             </div>
 
             <div class="cart-preview-box">
@@ -191,7 +198,7 @@
               Place Order &amp; Commit Stock
             </button>
 
-            <div id="msg"></div>
+            <div id="msg" role="status"></div>
           </div>
         </aside>
       </div>
@@ -235,7 +242,7 @@
           </div>
         </div>
 
-        <div id="orders-action-msg"></div>
+        <div id="orders-action-msg" role="status"></div>
 
         <div class="table-wrap">
           <table id="orders" class="data-table">
@@ -272,7 +279,7 @@
             </div>
           </div>
 
-          <div id="khata-msg"></div>
+          <div id="khata-msg" role="status"></div>
 
           <div class="table-wrap">
             <table id="customers-table" class="data-table">
