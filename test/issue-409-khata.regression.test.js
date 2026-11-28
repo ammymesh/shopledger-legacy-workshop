@@ -433,3 +433,49 @@ test('Final CP4 preserves exact credit and cancellation at large supported paisa
   assert.equal(ledger.reverseOrderDebit(db, 1, 0.02).ok, true);
   assert.equal(customer.totalBilled, 45035996273703.96);
 });
+
+test('B6 long wire tokens reject without mutating any persisted state', async t => {
+  const f = fixture(t);
+  const app = await start(t, f);
+  const before = f.snapshot();
+  const fractional = '1.' + '0'.repeat(30000) + '1';
+  const invalid = [
+    fractional, '1.25' + '0'.repeat(12000) + '1', '0.' + '0'.repeat(12000) + '1',
+    '1e' + '9'.repeat(12000), '1e-' + '9'.repeat(12000),
+    '1' + '0'.repeat(12000), '0.' + '0'.repeat(12000),
+    '45035996273704.96', '1.001', '"1e0"'
+  ];
+  for (const [i, token] of invalid.entries()) {
+    const result = await app.post(settle, '{"amount":' + token + '}', 'settlement-long-' + i);
+    assert.equal(result.status, 400, 'token case ' + i);
+    assert.equal(f.snapshot(), before, 'persisted bytes after token case ' + i);
+  }
+  const duplicate = '{"amount":' + fractional + ',"am\\u006funt":1}';
+  const result = await app.post(settle, duplicate, 'settlement-long-duplicate');
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /appear only once/);
+  assert.equal(f.snapshot(), before);
+});
+
+test('B6 long wire tokens preserve exact decimal and scientific settlements and replay', async t => {
+  const f = fixture(t);
+  const app = await start(t, f);
+  const zeros = '0'.repeat(12000);
+  const cases = [
+    ['1.25' + zeros, 1.25],
+    ['125' + zeros + 'e-12002', 1.25],
+    ['1e-' + zeros + '2', 0.01],
+    ['" 01.2500 "', 1.25]
+  ];
+  for (const [i, [token, expected]] of cases.entries()) {
+    const raw = '{"amount":' + token + '}';
+    const key = 'settlement-exact-' + i;
+    const result = await app.post(settle, raw, key);
+    assert.equal(result.status, 201, 'token case ' + i);
+    assert.equal(result.body.settlement.amount, expected);
+    const committed = f.snapshot();
+    assert.deepEqual(await app.post(settle, { amount: JSON.parse(token) }, key), result);
+    assert.equal(f.snapshot(), committed);
+  }
+  assert.equal(f.store.read().settlements.length, cases.length);
+});
